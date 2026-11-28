@@ -15,7 +15,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gen_assets import (CYAN, DIM, LINE, MUTED, SKY, TXT, card, frame, t, write)  # noqa: E402
 
 USER = "Exar-lab"
-FALLBACK = {"repos": 10, "stars": 19, "followers": 10, "following": 4}
+FALLBACK = {"repos": 10, "stars": 19, "followers": 10, "following": 4,
+            "contribs": 0, "commits": 0, "prs": 0, "reviews": 0}
 
 
 def api(path, token):
@@ -26,6 +27,33 @@ def api(path, token):
         req.add_header("Authorization", "Bearer " + token)
     with urllib.request.urlopen(req, timeout=30) as r:
         return json.load(r)
+
+
+def graphql(query, token):
+    req = urllib.request.Request("https://api.github.com/graphql", data=json.dumps({"query": query}).encode())
+    req.add_header("User-Agent", "profile-stats")
+    req.add_header("Authorization", "Bearer " + token)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def contributions(token):
+    """Last-12-months public contributions via GraphQL (needs a token)."""
+    empty = {"contribs": 0, "commits": 0, "prs": 0, "reviews": 0}
+    if not token:
+        return empty
+    q = ('{ user(login: "%s") { contributionsCollection { totalCommitContributions '
+         'totalPullRequestContributions totalPullRequestReviewContributions '
+         'contributionCalendar { totalContributions } } } }' % USER)
+    try:
+        c = graphql(q, token)["data"]["user"]["contributionsCollection"]
+    except Exception as e:  # keep the workflow green if the API hiccups
+        print("contributions unavailable:", e)
+        return empty
+    return {"contribs": c["contributionCalendar"]["totalContributions"],
+            "commits": c["totalCommitContributions"],
+            "prs": c["totalPullRequestContributions"],
+            "reviews": c["totalPullRequestReviewContributions"]}
 
 
 def fetch(token):
@@ -43,29 +71,35 @@ def fetch(token):
         for lang, n in api(f"/repos/{USER}/{r['name']}/languages", token).items():
             langs[lang] = langs.get(lang, 0) + n
     return ({"repos": user["public_repos"], "stars": sum(r["stargazers_count"] for r in own),
-             "followers": user["followers"], "following": user["following"]}, langs)
+             "followers": user["followers"], "following": user["following"],
+             **contributions(token)}, langs)
 
 
 def stats_svg(d, stamp):
-    w, h = 900, 250
-    tiles = [("REPOSITORIES", d["repos"]), ("TOTAL STARS", d["stars"]),
-             ("FOLLOWERS", d["followers"]), ("FOLLOWING", d["following"])]
+    w, h = 900, 370
+    rows = [[("REPOSITORIES", d["repos"]), ("TOTAL STARS", d["stars"]),
+             ("FOLLOWERS", d["followers"]), ("FOLLOWING", d["following"])],
+            [("CONTRIBUTIONS / 12M", d["contribs"]), ("COMMITS", d["commits"]),
+             ("PULL REQUESTS", d["prs"]), ("CODE REVIEWS", d["reviews"])]]
     b = ""
     cw, gap, x0 = 202, 10, 30
-    for i, (label, val) in enumerate(tiles):
-        x = x0 + i * (cw + gap)
-        delay = i * 0.25
-        b += (f'<g style="animation:rise .9s ease-out {delay}s both">' + card(x, 100, cw, 110)
-              + t(x + 16, 128, f"0{i+1} / {label}", 8.5, CYAN, "mono", "400", "start", 1.5)
-              + t(x + 16, 176, str(val), 42, "url(#acc)", "sans", "800")
-              + f'<circle cx="{x+cw-26}" cy="150" r="14" fill="none" stroke="{CYAN}" stroke-opacity=".5"/>'
-              + f'<circle cx="{x+cw-26}" cy="150" r="14" fill="none" stroke="{CYAN}" stroke-width="2" '
-                f'stroke-dasharray="22 66" class="spin" style="transform-origin:{x+cw-26}px 150px"/>'
-              + f'<rect x="{x+16}" y="192" width="{cw-32}" height="3" rx="1.5" fill="{LINE}"/>'
-              + f'<rect x="{x+16}" y="192" width="{cw-32}" height="3" rx="1.5" fill="url(#acc)" class="grow" '
-                f'style="transform-origin:{x+16}px 192px;animation-delay:{delay}s"/>'
-              + '</g>')
-    b += t(450, 236, f"UPDATED {stamp}  //  PUBLIC DATA  //  GITHUB API", 8, DIM, "mono", "400", "middle", 2)
+    for r, tiles in enumerate(rows):
+        y0 = 100 + r * 124
+        for i, (label, val) in enumerate(tiles):
+            x = x0 + i * (cw + gap)
+            delay = (r * 4 + i) * 0.2
+            n = r * 4 + i + 1
+            b += (f'<g style="animation:rise .9s ease-out {delay}s both">' + card(x, y0, cw, 110)
+                  + t(x + 16, y0 + 28, f"{n:02d} / {label}", 8.5, CYAN, "mono", "400", "start", 1.5)
+                  + t(x + 16, y0 + 76, str(val), 42, "url(#acc)", "sans", "800")
+                  + f'<circle cx="{x+cw-26}" cy="{y0+50}" r="14" fill="none" stroke="{CYAN}" stroke-opacity=".5"/>'
+                  + f'<circle cx="{x+cw-26}" cy="{y0+50}" r="14" fill="none" stroke="{CYAN}" stroke-width="2" '
+                    f'stroke-dasharray="22 66" class="spin" style="transform-origin:{x+cw-26}px {y0+50}px"/>'
+                  + f'<rect x="{x+16}" y="{y0+92}" width="{cw-32}" height="3" rx="1.5" fill="{LINE}"/>'
+                  + f'<rect x="{x+16}" y="{y0+92}" width="{cw-32}" height="3" rx="1.5" fill="url(#acc)" class="grow" '
+                    f'style="transform-origin:{x+16}px {y0+92}px;animation-delay:{delay}s"/>'
+                  + '</g>')
+    b += t(450, h - 14, f"UPDATED {stamp}  //  PUBLIC DATA  //  GITHUB API", 8, DIM, "mono", "400", "middle", 2)
     extra = ('<style>@keyframes rise{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}'
              '@keyframes spin{to{transform:rotate(360deg)}}.spin{animation:spin 4s linear infinite}'
              '@keyframes grow{from{transform:scaleX(0)}to{transform:scaleX(1)}}.grow{animation:grow 1.4s ease-out both}</style>')
